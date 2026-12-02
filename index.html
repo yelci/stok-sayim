@@ -60,8 +60,8 @@
 
   #kart { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; z-index: 10; }
   #kart .ic { width: 100%; max-width: 520px; margin: 0 auto; background: #fff; border-radius: 16px 16px 0 0; padding: 20px 16px 24px; }
-  #kartBarkod { font-size: 22px; font-weight: 700; letter-spacing: .5px; word-break: break-all; }
-  #kartOnceki { margin: 10px 0 16px; padding: 10px 12px; border-radius: 8px; background: #f5f3ff; color: #5b21b6; font-size: 15px; }
+  #kartBarkod { font-size: 22px; font-weight: 700; letter-spacing: .5px; word-break: break-all; margin-bottom: 12px; }
+  #kartOnceki { margin: 0 0 16px; padding: 10px 12px; border-radius: 8px; background: #f5f3ff; color: #5b21b6; font-size: 15px; }
   #kartOnceki b { font-size: 20px; }
   #kartHata { font-size: 13px; color: #b91c1c; min-height: 18px; margin-top: 8px; }
   .adetSatiri { display: flex; gap: 8px; align-items: center; }
@@ -148,7 +148,7 @@
   var kisi = oku('sayim.kisi', '');
   var kuyruk = oku('sayim.kuyruk', []);      // sunucuya gidecek işlemler
   var sonlar = oku('sayim.sonlar', []);      // bu telefonun son kayıtları
-  var toplamlar = {};                        // barkod -> sayılan toplam
+  var toplamlar = oku('sayim.benim', {});    // barkod -> bu telefonda sayılan toplam
   var gonderiliyor = false;
 
   function $(id) { return document.getElementById(id); }
@@ -167,20 +167,10 @@
     });
   }
 
-  // Herkesin saydığı toplamlar tablodan okunur.
-  function toplamlariYenile() {
-    return api({ islem: 'urunler' }).then(function (y) {
-      if (!y || y.hata) return;
-      var yeni = y.toplamlar || {};
-      // Henüz gönderilmemiş işlemler tablodaki toplamda yok; üstüne işlenir.
-      kuyruk.forEach(function (k) {
-        if (k.islem === 'kayit') yeni[k.barkod] = (yeni[k.barkod] || 0) + k.adet;
-        else if (k.islem === 'sil' && k.barkod) yeni[k.barkod] = (yeni[k.barkod] || 0) - k.adet;
-      });
-      toplamlar = yeni;
-      sonlariCiz();
-      if (kartBarkod) kartiDoldur();
-    }).catch(function () {});
+  function toplamEkle(barkod, fark) {
+    var yeni = (toplamlar[barkod] || 0) + fark;
+    if (yeni > 0) toplamlar[barkod] = yeni; else delete toplamlar[barkod];
+    yaz('sayim.benim', toplamlar);
   }
 
   function kuyruguIsle() {
@@ -194,7 +184,7 @@
       if (is.islem === 'kayit') {
         var kayit = sonBul(is.kayitNo);
         if (kayit) {
-          if (y && y.hata) { kayit.durum = 'hata'; kayit.hata = y.hata; }
+          if (y && y.hata) { kayit.durum = 'hata'; kayit.hata = y.hata; toplamEkle(kayit.barkod, -kayit.adet); }
           else { kayit.durum = 'tamam'; }
           yaz('sayim.sonlar', sonlar);
           sonlariCiz();
@@ -242,7 +232,7 @@
       var bilgi = document.createElement('div'); bilgi.className = 'bilgi';
       var ad = document.createElement('div'); ad.className = 'ad'; ad.textContent = k.barkod;
       var alt = document.createElement('div'); alt.className = 'alt';
-      alt.textContent = 'Toplam sayılan: ' + adetYaz(Math.max(0, toplamlar[k.barkod] || 0)) +
+      alt.textContent = 'Senin toplamın: ' + adetYaz(Math.max(0, toplamlar[k.barkod] || 0)) +
         (k.durum === 'bekliyor' ? ' · gönderiliyor' : k.durum === 'hata' ? ' · kaydedilemedi: ' + k.hata : '');
       bilgi.appendChild(ad); bilgi.appendChild(alt);
 
@@ -288,7 +278,7 @@
     else if (kayit.durum !== 'hata') kuyruk.push({ islem: 'sil', kayitNo: kayitNo, barkod: kayit.barkod, adet: kayit.adet });
     yaz('sayim.kuyruk', kuyruk);
 
-    if (kayit.durum !== 'hata') toplamlar[kayit.barkod] = (toplamlar[kayit.barkod] || 0) - kayit.adet;
+    if (kayit.durum !== 'hata') toplamEkle(kayit.barkod, -kayit.adet);
     return true;
   }
 
@@ -324,8 +314,6 @@
     $('kart').hidden = false;
 
     $('adetInput').focus(); $('adetInput').select();
-    // Başkaları bu ürünü az önce saymış olabilir; güncel toplam tablodan istenir.
-    toplamlariYenile();
   }
 
   // Son kayıtlardan birinin adedini düzeltmek için kartı açar.
@@ -348,17 +336,19 @@
     if (duzenlenen) {
       var eski = sonBul(duzenlenen);
       $('kartOnceki').textContent = 'Bu kayıtta ' + (eski ? adetYaz(eski.adet) : '') + ' adet girilmiş. Doğrusunu yazıp kaydet.';
+      $('kartOnceki').hidden = false;
       return;
     }
     var onceki = Math.max(0, toplamlar[kartBarkod] || 0);
     var kutu = $('kartOnceki');
     kutu.textContent = '';
     if (onceki > 0) {
-      kutu.appendChild(document.createTextNode('Bu barkodda şimdiye kadar sayılan toplam: '));
+      kutu.appendChild(document.createTextNode('Bu barkodu daha önce saydın. Senin toplamın: '));
       var b = document.createElement('b'); b.textContent = adetYaz(onceki);
       kutu.appendChild(b);
+      kutu.hidden = false;
     } else {
-      kutu.textContent = 'Bu barkod ilk kez sayılıyor.';
+      kutu.hidden = true;
     }
   }
 
@@ -400,7 +390,7 @@
     kuyruk.push(kayit);
     yaz('sayim.kuyruk', kuyruk);
 
-    toplamlar[kartBarkod] = (toplamlar[kartBarkod] || 0) + adet;
+    toplamEkle(kartBarkod, adet);
 
     sonlar = sonlar.slice(0, 30);
     yaz('sayim.sonlar', sonlar);
@@ -538,9 +528,7 @@
     $('kisiAdi').textContent = kisi;
     sonlariCiz();
     durumuYaz();
-    toplamlariYenile();
     kuyruguIsle();
-    setInterval(toplamlariYenile, 20000);
     setInterval(kuyruguIsle, 15000);
   }
 
