@@ -54,6 +54,7 @@
   li .alt { font-size: 12px; color: #737373; }
   li .adet { font-size: 17px; font-weight: 700; white-space: nowrap; }
   li button { height: 36px; padding: 0 10px; font-size: 13px; background: #fff; color: #b91c1c; border-color: #fecaca; }
+  li button.duzenle { color: #171717; border-color: #d4d4d4; }
   li.hata .alt { color: #b91c1c; }
   .bos { color: #737373; font-size: 14px; padding: 8px 0; }
 
@@ -113,7 +114,7 @@
     <div id="kartBarkod"></div>
     <div id="kartOnceki"></div>
 
-    <label for="adetInput">Adet</label>
+    <label for="adetInput" id="adetEtiketi">Adet</label>
     <div class="adetSatiri">
       <button type="button" class="ikincil" id="eksi" aria-label="Bir azalt">−</button>
       <input id="adetInput" inputmode="decimal" autocomplete="off">
@@ -247,11 +248,15 @@
 
       var adet = document.createElement('div'); adet.className = 'adet'; adet.textContent = '× ' + adetYaz(k.adet);
 
+      var duzenle = document.createElement('button'); duzenle.type = 'button'; duzenle.className = 'duzenle';
+      duzenle.textContent = 'Düzenle';
+      duzenle.addEventListener('click', function () { duzenlemeyiAc(k.kayitNo); });
+
       var sil = document.createElement('button'); sil.type = 'button';
       sil.textContent = silOnayi === k.kayitNo ? 'Emin misin?' : 'Sil';
       sil.addEventListener('click', function () { kayitSil(k.kayitNo); });
 
-      li.appendChild(bilgi); li.appendChild(adet); li.appendChild(sil);
+      li.appendChild(bilgi); li.appendChild(adet); li.appendChild(duzenle); li.appendChild(sil);
       ul.appendChild(li);
     });
   }
@@ -264,8 +269,17 @@
       return;
     }
     silOnayi = null;
+    if (!kaydiKaldir(kayitNo)) return;
+    sonlar = sonlar.filter(function (k) { return k.kayitNo !== kayitNo; });
+    yaz('sayim.sonlar', sonlar);
+    sonlariCiz();
+    kuyruguIsle();
+  }
+
+  // Kaydı tablodan geri alır (toplamdan düşer). Listeden çıkarmak çağırana kalır.
+  function kaydiKaldir(kayitNo) {
     var kayit = sonBul(kayitNo);
-    if (!kayit) return;
+    if (!kayit) return false;
 
     // Henüz gönderilmediyse kuyruktan çıkar; gönderildiyse (ya da gönderiliyorsa) silme isteği sıraya girer.
     var sira = -1;
@@ -275,14 +289,12 @@
     yaz('sayim.kuyruk', kuyruk);
 
     if (kayit.durum !== 'hata') toplamlar[kayit.barkod] = (toplamlar[kayit.barkod] || 0) - kayit.adet;
-    sonlar = sonlar.filter(function (k) { return k.kayitNo !== kayitNo; });
-    yaz('sayim.sonlar', sonlar);
-    sonlariCiz();
-    kuyruguIsle();
+    return true;
   }
 
   // ---------- ürün kartı ----------
   var kartBarkod = null;
+  var duzenlenen = null; // adedi düzeltilen kaydın numarası
   var sonKapanis = 0;
 
   function adetOku(metin) {
@@ -303,6 +315,8 @@
     if (navigator.vibrate) navigator.vibrate(60);
 
     kartBarkod = barkod;
+    duzenlenen = null;
+    $('adetEtiketi').textContent = 'Adet';
     $('kartBarkod').textContent = barkod;
     $('kartHata').textContent = '';
     $('adetInput').value = '1';
@@ -314,7 +328,28 @@
     toplamlariYenile();
   }
 
+  // Son kayıtlardan birinin adedini düzeltmek için kartı açar.
+  function duzenlemeyiAc(kayitNo) {
+    var kayit = sonBul(kayitNo);
+    if (!kayit || kartBarkod) return;
+    okuyucuyuDuraklat();
+    kartBarkod = kayit.barkod;
+    duzenlenen = kayitNo;
+    $('adetEtiketi').textContent = 'Doğru adet';
+    $('kartBarkod').textContent = kayit.barkod;
+    $('kartHata').textContent = '';
+    $('adetInput').value = adetYaz(kayit.adet);
+    kartiDoldur();
+    $('kart').hidden = false;
+    $('adetInput').focus(); $('adetInput').select();
+  }
+
   function kartiDoldur() {
+    if (duzenlenen) {
+      var eski = sonBul(duzenlenen);
+      $('kartOnceki').textContent = 'Bu kayıtta ' + (eski ? adetYaz(eski.adet) : '') + ' adet girilmiş. Doğrusunu yazıp kaydet.';
+      return;
+    }
     var onceki = Math.max(0, toplamlar[kartBarkod] || 0);
     var kutu = $('kartOnceki');
     kutu.textContent = '';
@@ -329,6 +364,7 @@
 
   function kartiKapat() {
     kartBarkod = null;
+    duzenlenen = null;
     $('kart').hidden = true;
     sonKapanis = Date.now();
     okuyucuyuSurdur();
@@ -348,12 +384,24 @@
       ad: '',
       adet: adet
     };
+    var yeniSatir = { kayitNo: kayit.kayitNo, barkod: kayit.barkod, adet: adet, durum: 'bekliyor' };
+
+    if (duzenlenen) {
+      // Düzeltme: eski kayıt geri alınır, doğru adetle yenisi yazılır; listede aynı yerde kalır.
+      var eski = sonBul(duzenlenen);
+      if (eski && eski.adet === adet && eski.durum !== 'hata') { kartiKapat(); return; }
+      var yer = sonlar.indexOf(eski);
+      kaydiKaldir(duzenlenen);
+      if (yer >= 0) sonlar[yer] = yeniSatir; else sonlar.unshift(yeniSatir);
+    } else {
+      sonlar.unshift(yeniSatir);
+    }
+
     kuyruk.push(kayit);
     yaz('sayim.kuyruk', kuyruk);
 
     toplamlar[kartBarkod] = (toplamlar[kartBarkod] || 0) + adet;
 
-    sonlar.unshift({ kayitNo: kayit.kayitNo, barkod: kayit.barkod, adet: adet, durum: 'bekliyor' });
     sonlar = sonlar.slice(0, 30);
     yaz('sayim.sonlar', sonlar);
     sonlariCiz();
