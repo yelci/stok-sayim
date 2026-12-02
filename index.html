@@ -59,9 +59,9 @@
 
   #kart { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: flex-end; z-index: 10; }
   #kart .ic { width: 100%; max-width: 520px; margin: 0 auto; background: #fff; border-radius: 16px 16px 0 0; padding: 20px 16px 24px; }
-  #kartBarkod { font-size: 13px; color: #737373; letter-spacing: .5px; }
-  #kartAd { font-size: 20px; font-weight: 700; margin: 4px 0 2px; word-break: break-word; }
-  #kartOnceki { font-size: 13px; color: #525252; min-height: 18px; margin-bottom: 14px; }
+  #kartBarkod { font-size: 22px; font-weight: 700; letter-spacing: .5px; word-break: break-all; }
+  #kartOnceki { margin: 10px 0 16px; padding: 10px 12px; border-radius: 8px; background: #f5f3ff; color: #5b21b6; font-size: 15px; }
+  #kartOnceki b { font-size: 20px; }
   #kartHata { font-size: 13px; color: #b91c1c; min-height: 18px; margin-top: 8px; }
   .adetSatiri { display: flex; gap: 8px; align-items: center; }
   .adetSatiri input { text-align: center; font-size: 24px; font-weight: 700; height: 56px; }
@@ -111,13 +111,7 @@
 <div id="kart" hidden>
   <div class="ic">
     <div id="kartBarkod"></div>
-    <div id="kartAd"></div>
     <div id="kartOnceki"></div>
-
-    <div class="alan" id="adAlani" hidden>
-      <label for="adInput">Ürün adı (ilk kez okutuldu, bir kez yazman yeter)</label>
-      <input id="adInput" autocomplete="off" maxlength="120" placeholder="Ürünün üzerindeki ad">
-    </div>
 
     <label for="adetInput">Adet</label>
     <div class="adetSatiri">
@@ -153,7 +147,6 @@
   var kisi = oku('sayim.kisi', '');
   var kuyruk = oku('sayim.kuyruk', []);      // sunucuya gidecek işlemler
   var sonlar = oku('sayim.sonlar', []);      // bu telefonun son kayıtları
-  var urunler = oku('sayim.urunler', {});    // barkod -> ad
   var toplamlar = {};                        // barkod -> sayılan toplam
   var gonderiliyor = false;
 
@@ -173,19 +166,19 @@
     });
   }
 
-  function urunleriYenile() {
+  // Herkesin saydığı toplamlar tablodan okunur.
+  function toplamlariYenile() {
     return api({ islem: 'urunler' }).then(function (y) {
       if (!y || y.hata) return;
-      urunler = y.urunler || {};
-      toplamlar = y.toplamlar || {};
-      // Henüz gönderilmemiş kayıtlar sunucu toplamında yok; üstüne eklenir.
+      var yeni = y.toplamlar || {};
+      // Henüz gönderilmemiş işlemler tablodaki toplamda yok; üstüne işlenir.
       kuyruk.forEach(function (k) {
-        if (k.islem === 'kayit') {
-          toplamlar[k.barkod] = (toplamlar[k.barkod] || 0) + k.adet;
-          if (!urunler[k.barkod] && k.ad) urunler[k.barkod] = k.ad;
-        }
+        if (k.islem === 'kayit') yeni[k.barkod] = (yeni[k.barkod] || 0) + k.adet;
+        else if (k.islem === 'sil' && k.barkod) yeni[k.barkod] = (yeni[k.barkod] || 0) - k.adet;
       });
-      yaz('sayim.urunler', urunler);
+      toplamlar = yeni;
+      sonlariCiz();
+      if (kartBarkod) kartiDoldur();
     }).catch(function () {});
   }
 
@@ -201,7 +194,7 @@
         var kayit = sonBul(is.kayitNo);
         if (kayit) {
           if (y && y.hata) { kayit.durum = 'hata'; kayit.hata = y.hata; }
-          else { kayit.durum = 'tamam'; if (y && y.ad) { kayit.ad = y.ad; urunler[is.barkod] = y.ad; } }
+          else { kayit.durum = 'tamam'; }
           yaz('sayim.sonlar', sonlar);
           sonlariCiz();
         }
@@ -246,9 +239,10 @@
       if (k.durum === 'hata') li.className = 'hata';
 
       var bilgi = document.createElement('div'); bilgi.className = 'bilgi';
-      var ad = document.createElement('div'); ad.className = 'ad'; ad.textContent = k.ad || k.barkod;
+      var ad = document.createElement('div'); ad.className = 'ad'; ad.textContent = k.barkod;
       var alt = document.createElement('div'); alt.className = 'alt';
-      alt.textContent = k.barkod + (k.durum === 'bekliyor' ? ' · gönderiliyor' : k.durum === 'hata' ? ' · kaydedilemedi: ' + k.hata : '');
+      alt.textContent = 'Toplam sayılan: ' + adetYaz(Math.max(0, toplamlar[k.barkod] || 0)) +
+        (k.durum === 'bekliyor' ? ' · gönderiliyor' : k.durum === 'hata' ? ' · kaydedilemedi: ' + k.hata : '');
       bilgi.appendChild(ad); bilgi.appendChild(alt);
 
       var adet = document.createElement('div'); adet.className = 'adet'; adet.textContent = '× ' + adetYaz(k.adet);
@@ -277,7 +271,7 @@
     var sira = -1;
     for (var i = 0; i < kuyruk.length; i++) if (kuyruk[i].islem === 'kayit' && kuyruk[i].kayitNo === kayitNo) sira = i;
     if (sira > 0 || (sira === 0 && !gonderiliyor)) kuyruk.splice(sira, 1);
-    else if (kayit.durum !== 'hata') kuyruk.push({ islem: 'sil', kayitNo: kayitNo });
+    else if (kayit.durum !== 'hata') kuyruk.push({ islem: 'sil', kayitNo: kayitNo, barkod: kayit.barkod, adet: kayit.adet });
     yaz('sayim.kuyruk', kuyruk);
 
     if (kayit.durum !== 'hata') toplamlar[kayit.barkod] = (toplamlar[kayit.barkod] || 0) - kayit.adet;
@@ -289,7 +283,6 @@
 
   // ---------- ürün kartı ----------
   var kartBarkod = null;
-  var kartBilinen = false;
   var sonKapanis = 0;
 
   function adetOku(metin) {
@@ -316,27 +309,22 @@
     kartiDoldur();
     $('kart').hidden = false;
 
-    if (kartBilinen) { $('adetInput').focus(); $('adetInput').select(); }
-    else {
-      $('adInput').value = '';
-      $('adInput').focus();
-      // Başka biri bu ürünü az önce adlandırmış olabilir; sunucuya bir kez sor.
-      urunleriYenile().then(function () {
-        if (kartBarkod === barkod && !kartBilinen && urunler[barkod]) {
-          kartiDoldur();
-          $('adetInput').focus(); $('adetInput').select();
-        }
-      });
-    }
+    $('adetInput').focus(); $('adetInput').select();
+    // Başkaları bu ürünü az önce saymış olabilir; güncel toplam tablodan istenir.
+    toplamlariYenile();
   }
 
   function kartiDoldur() {
-    var ad = urunler[kartBarkod];
-    kartBilinen = !!ad;
-    $('kartAd').textContent = ad || 'Yeni ürün';
-    $('adAlani').hidden = kartBilinen;
-    var onceki = toplamlar[kartBarkod] || 0;
-    $('kartOnceki').textContent = onceki > 0 ? 'Şimdiye kadar sayılan: ' + adetYaz(onceki) : '';
+    var onceki = Math.max(0, toplamlar[kartBarkod] || 0);
+    var kutu = $('kartOnceki');
+    kutu.textContent = '';
+    if (onceki > 0) {
+      kutu.appendChild(document.createTextNode('Bu barkodda şimdiye kadar sayılan toplam: '));
+      var b = document.createElement('b'); b.textContent = adetYaz(onceki);
+      kutu.appendChild(b);
+    } else {
+      kutu.textContent = 'Bu barkod ilk kez sayılıyor.';
+    }
   }
 
   function kartiKapat() {
@@ -349,9 +337,6 @@
   function kaydet() {
     if (!kartBarkod) return;
     var adet = adetOku($('adetInput').value);
-    var ad = kartBilinen ? urunler[kartBarkod] : $('adInput').value.trim();
-
-    if (!kartBilinen && !ad) { $('kartHata').textContent = 'Ürün adını yaz.'; $('adInput').focus(); return; }
     if (!(adet > 0)) { $('kartHata').textContent = 'Adet sıfırdan büyük olmalı.'; $('adetInput').focus(); return; }
     if (adet > 100000) { $('kartHata').textContent = 'Adet çok büyük, kontrol et.'; $('adetInput').focus(); return; }
 
@@ -360,17 +345,15 @@
       kayitNo: kimlikUret(),
       kisi: kisi,
       barkod: kartBarkod,
-      ad: ad,
+      ad: '',
       adet: adet
     };
     kuyruk.push(kayit);
     yaz('sayim.kuyruk', kuyruk);
 
-    urunler[kartBarkod] = ad;
-    yaz('sayim.urunler', urunler);
     toplamlar[kartBarkod] = (toplamlar[kartBarkod] || 0) + adet;
 
-    sonlar.unshift({ kayitNo: kayit.kayitNo, barkod: kayit.barkod, ad: ad, adet: adet, durum: 'bekliyor' });
+    sonlar.unshift({ kayitNo: kayit.kayitNo, barkod: kayit.barkod, adet: adet, durum: 'bekliyor' });
     sonlar = sonlar.slice(0, 30);
     yaz('sayim.sonlar', sonlar);
     sonlariCiz();
@@ -507,9 +490,9 @@
     $('kisiAdi').textContent = kisi;
     sonlariCiz();
     durumuYaz();
-    urunleriYenile();
+    toplamlariYenile();
     kuyruguIsle();
-    setInterval(urunleriYenile, 60000);
+    setInterval(toplamlariYenile, 20000);
     setInterval(kuyruguIsle, 15000);
   }
 
@@ -542,9 +525,6 @@
     var s = adetOku($('adetInput').value); $('adetInput').value = adetYaz(Math.max(1, (isFinite(s) ? s : 1) - 1));
   });
   $('adetInput').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); kaydet(); } });
-  $('adInput').addEventListener('keydown', function (e) {
-    if (e.key === 'Enter') { e.preventDefault(); $('adetInput').focus(); $('adetInput').select(); }
-  });
 
   window.addEventListener('online', kuyruguIsle);
 
