@@ -38,8 +38,10 @@
   .durum { font-size: 13px; color: #047857; text-align: right; }
   .durum.bekliyor { color: #b45309; }
 
-  #okuyucu { width: 100%; background: #0a0a0a; border-radius: 8px; overflow: hidden; min-height: 60px; }
-  #okuyucu video { display: block; width: 100% !important; }
+  #okuyucu { position: relative; width: 100%; background: #0a0a0a; border-radius: 8px; overflow: hidden; }
+  #okuyucu video { display: block; width: 100%; height: 44vh; max-height: 360px; object-fit: cover; }
+  #okuyucu .cizgi { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: #ef4444; opacity: .85; }
+  .ipucu { margin-top: 6px; font-size: 13px; color: #525252; }
   .kameraHata { margin-top: 8px; font-size: 13px; color: #b91c1c; }
 
   .satir { display: flex; gap: 8px; margin-top: 12px; }
@@ -89,7 +91,11 @@
     <span id="durum" class="durum"></span>
   </div>
 
-  <div id="okuyucu"></div>
+  <div id="okuyucu" hidden>
+    <video id="video" playsinline muted autoplay></video>
+    <div class="cizgi"></div>
+  </div>
+  <div id="ipucu" class="ipucu" hidden>Barkodu kırmızı çizgiye getir, 15-20 cm uzaktan tut.</div>
   <div id="kameraHata" class="kameraHata" hidden></div>
   <button id="kameraAc" class="tam" style="margin-top:12px">Kamerayı aç</button>
 
@@ -128,7 +134,7 @@
   </div>
 </div>
 
-<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js"></script>
 <script>
 (function () {
   'use strict';
@@ -379,48 +385,66 @@
   }
 
   // ---------- kamera ----------
-  var okuyucu = null;
+  var BICIMLER = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'];
+  var video = null;
+  var akis = null;
+  var dedektor = null;
   var kameraAcik = false;
+  var duraklatildi = false;
+  var mesgul = false;
+  var sonOkunan = '';
+  var sonOkunanAn = 0;
+
+  // Telefonun kendi okuyucusu varsa o kullanılır (Android); yoksa sayfayla gelen okuyucu (iPhone).
+  function dedektorKur() {
+    var Yedek = window.BarcodeDetectionAPI && window.BarcodeDetectionAPI.BarcodeDetector;
+    var Yerli = window.BarcodeDetector;
+    if (!Yerli && !Yedek) return Promise.reject(new Error('Okuyucu yüklenemedi; interneti kontrol edip sayfayı yenile'));
+    if (!Yerli || Yerli === Yedek) return Promise.resolve(new Yedek({ formats: BICIMLER }));
+    return Yerli.getSupportedFormats().then(function (desteklenen) {
+      if (desteklenen.indexOf('ean_13') === -1) {
+        if (Yedek) return new Yedek({ formats: BICIMLER });
+        throw new Error('Bu telefon barkod okumayı desteklemiyor');
+      }
+      return new Yerli({ formats: BICIMLER.filter(function (b) { return desteklenen.indexOf(b) !== -1; }) });
+    }, function () {
+      if (Yedek) return new Yedek({ formats: BICIMLER });
+      throw new Error('Okuyucu başlatılamadı');
+    });
+  }
 
   function kamerayiAc() {
     $('kameraHata').hidden = true;
-    if (!window.Html5Qrcode) { kameraHatasi('Okuyucu yüklenemedi. İnternet bağlantını kontrol edip sayfayı yenile.'); return; }
     if (kameraAcik) return;
-
-    var F = Html5QrcodeSupportedFormats;
-    okuyucu = okuyucu || new Html5Qrcode('okuyucu', {
-      formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF],
-      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
-      verbose: false
-    });
-
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      kameraHatasi('Bu pencere kamerayı açamıyor. Bağlantıyı WhatsApp içinde değil, Chrome ya da Safari\'de aç.');
+      kameraHatasi('Bu pencere kamerayı açamıyor. Bağlantıyı WhatsApp içinde değil, Chrome ya da Safari ile aç.');
       return;
     }
 
-    var ayar = { fps: 12, qrbox: function (g, y) { return { width: Math.floor(g * 0.86), height: Math.floor(Math.min(y * 0.5, g * 0.45)) }; } };
-    function baslat(kaynak) {
-      return okuyucu.start(kaynak, ayar, function (metin) { barkodGeldi(metin); }, function () {});
-    }
-
-    // Önce arka kamera istenir; telefon bunu kabul etmezse kamera listesinden seçilir.
-    baslat({ facingMode: 'environment' }).catch(function (ilkHata) {
-      if (/NotAllowed|Permission|denied/i.test(hataMetni(ilkHata))) throw ilkHata;
-      return Html5Qrcode.getCameras().then(function (liste) {
-        if (!liste || liste.length === 0) throw new Error('NotFoundError: kamera bulunamadı');
-        var arka = liste.filter(function (k) { return /back|rear|arka|environment/i.test(k.label || ''); })[0] || liste[liste.length - 1];
-        return baslat(arka.id);
-      });
-    }).then(function () {
+    // Yüksek çözünürlük istenir: ince barkod çizgileri düşük çözünürlükte okunmuyor.
+    navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    }).then(function (a) {
+      akis = a;
+      video = $('video');
+      video.srcObject = a;
+      $('okuyucu').hidden = false;
+      return video.play();
+    }).then(dedektorKur).then(function (d) {
+      dedektor = d;
       kameraAcik = true;
+      duraklatildi = false;
       $('kameraAc').hidden = true;
+      $('ipucu').hidden = false;
+      tara();
     }).catch(function (hata) {
+      kamerayiKapat();
       var ayrinti = hataMetni(hata);
       var mesaj;
       if (/NotAllowed|Permission|denied/i.test(ayrinti)) {
-        mesaj = 'Kamera izni verilmedi. Adres çubuğundaki kilit simgesinden kameraya izin ver ve sayfayı yenile.';
-      } else if (/NotFound|bulunamadı/i.test(ayrinti)) {
+        mesaj = 'Kamera izni verilmedi. Adres çubuğundaki simgeden kameraya izin ver ve sayfayı yenile.';
+      } else if (/NotFound/i.test(ayrinti)) {
         mesaj = 'Bu cihazda kamera bulunamadı.';
       } else if (/NotReadable|in use|TrackStart/i.test(ayrinti)) {
         mesaj = 'Kamera başka bir uygulama tarafından kullanılıyor. Diğer uygulamayı kapatıp yeniden dene.';
@@ -431,18 +455,50 @@
     });
   }
 
-  function hataMetni(hata) {
-    if (!hata) return 'bilinmiyor';
-    if (typeof hata === 'string') return hata;
-    return (hata.name ? hata.name + ': ' : '') + (hata.message || String(hata));
+  function kamerayiKapat() {
+    kameraAcik = false;
+    if (akis) { akis.getTracks().forEach(function (t) { t.stop(); }); akis = null; }
+    $('okuyucu').hidden = true;
+    $('ipucu').hidden = true;
+    $('kameraAc').hidden = false;
+  }
+
+  function tara() {
+    if (!kameraAcik) return;
+    if (duraklatildi || mesgul || document.hidden || video.readyState < 2) { setTimeout(tara, 150); return; }
+    mesgul = true;
+    dedektor.detect(video).then(function (bulunan) {
+      if (!bulunan || bulunan.length === 0) return;
+      var deger = String(bulunan[0].rawValue || '').trim();
+      var simdi = Date.now();
+      // Yanlış okumaya karşı aynı değer art arda iki kez görülmeli.
+      if (deger && deger === sonOkunan && simdi - sonOkunanAn < 1500) { sonOkunan = ''; barkodGeldi(deger); }
+      else { sonOkunan = deger; sonOkunanAn = simdi; }
+    }).catch(function () {}).then(function () {
+      mesgul = false;
+      setTimeout(tara, 100);
+    });
   }
 
   function kameraHatasi(metin) {
     $('kameraHata').textContent = metin;
     $('kameraHata').hidden = false;
   }
-  function okuyucuyuDuraklat() { try { if (kameraAcik) okuyucu.pause(true); } catch (e) {} }
-  function okuyucuyuSurdur() { try { if (kameraAcik) okuyucu.resume(); } catch (e) {} }
+  function hataMetni(hata) {
+    if (!hata) return 'bilinmiyor';
+    if (typeof hata === 'string') return hata;
+    return (hata.name ? hata.name + ': ' : '') + (hata.message || String(hata));
+  }
+  function okuyucuyuDuraklat() { duraklatildi = true; }
+  function okuyucuyuSurdur() { duraklatildi = false; sonOkunan = ''; }
+
+  // Telefon başka uygulamaya geçip dönünce kamera kapanmış olabilir; düğme yeniden gösterilir.
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !kameraAcik || !akis) return;
+    var canli = akis.getVideoTracks().some(function (t) { return t.readyState === 'live'; });
+    if (!canli) kamerayiKapat();
+    else if (video && video.paused) video.play().catch(function () {});
+  });
 
   // ---------- ekranlar ----------
   function sayimiAc() {
